@@ -158,7 +158,7 @@ ntp:
   interval: 360
 tun:
   enable: true
-  stack: mips
+  stack: gvisor
   auto-route: true
   strict-route: true
   auto-redirect: true
