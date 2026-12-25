@@ -2,6 +2,10 @@ name: Update Clash config
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/update.yml'
   schedule:
     # Daily at 17:00 UTC (01:00 Asia/Shanghai)
     - cron: "0 17 * * *"
