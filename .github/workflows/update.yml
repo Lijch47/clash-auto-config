@@ -91,6 +91,20 @@ jobs:
           if not isinstance(data["rule-providers"], dict):
               raise SystemExit("'rule-providers' must be a YAML mapping.")
 
+          # Clash/Mihomo only accepts these TUN stack values. Some upstream
+          # subscriptions contain invalid values (for example "mips").
+          tun = data.get("tun")
+          if tun is not None:
+              if not isinstance(tun, dict):
+                  raise SystemExit("'tun' must be a YAML mapping.")
+              allowed_stacks = {"system", "gvisor", "mixed"}
+              stack = str(tun.get("stack", "gvisor")).strip().lower()
+              if stack not in allowed_stacks:
+                  print(f"Invalid TUN stack '{stack}'; falling back to 'gvisor'.")
+                  tun["stack"] = "gvisor"
+              else:
+                  tun["stack"] = stack
+
           # Stable, readable UTF-8 block YAML: same full-config layout as the supplied config.yaml.
           formatted = yaml.safe_dump(
               data,
