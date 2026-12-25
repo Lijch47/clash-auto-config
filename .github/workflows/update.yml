@@ -1,0 +1,79 @@
+name: Update Clash config
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Daily at 17:00 UTC (01:00 Asia/Shanghai)
+    - cron: "0 17 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-clash-config
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and validate original config
+        env:
+          SOURCE_URL: ${{ secrets.ORIGINAL_SUBSCRIPTION_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SOURCE_URL:-}" ]; then
+            echo "::error::Missing repository secret ORIGINAL_SUBSCRIPTION_URL"
+            exit 1
+          fi
+
+          curl --fail --location --silent --show-error \
+            --retry 3 --retry-delay 5 \
+            --connect-timeout 20 --max-time 180 \
+            "$SOURCE_URL" -o config.yaml
+
+          test -s config.yaml
+          python -m pip install --disable-pip-version-check pyyaml
+
+          python - <<'PY'
+          import yaml
+          from pathlib import Path
+
+          raw = Path("config.yaml").read_text(encoding="utf-8")
+          data = yaml.safe_load(raw)
+
+          if not isinstance(data, dict):
+              raise SystemExit("Downloaded content is not a YAML mapping.")
+          for key in ("proxies", "proxy-groups", "rules"):
+              if key not in data:
+                  raise SystemExit(f"Missing expected top-level key: {key}")
+
+          if not isinstance(data["proxies"], list) or not data["proxies"]:
+              raise SystemExit("No proxies found; refusing to replace the current config.")
+          if not isinstance(data["proxy-groups"], list):
+              raise SystemExit("'proxy-groups' is not a list.")
+          if not isinstance(data["rules"], list):
+              raise SystemExit("'rules' is not a list.")
+
+          print(
+              f"Validated config: {len(data['proxies'])} proxies, "
+              f"{len(data['proxy-groups'])} proxy groups, "
+              f"{len(data['rules'])} rules."
+          )
+          PY
+
+      - name: Commit updated config if changed
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add config.yaml
+          if git diff --cached --quiet; then
+            echo "No config changes; nothing to commit."
+          else
+            git commit -m "chore: update Clash config"
+            git push
+          fi
