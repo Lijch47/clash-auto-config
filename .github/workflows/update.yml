@@ -30,10 +30,40 @@ jobs:
             exit 1
           fi
 
-          curl --fail --location --silent --show-error \
-            --retry 3 --retry-delay 5 \
-            --connect-timeout 20 --max-time 180 \
-            "$SOURCE_URL" -o config.yaml
+          # Some subscription panels distinguish client requests by HTTP headers.
+          # Try a Mihomo-compatible UA first, then a normal browser UA.
+          # Never print the source URL because it contains an access token.
+          fetch_config() {
+            local ua="$1"
+            local code
+            code="$(curl --location --silent --show-error \
+              --retry 2 --retry-delay 4 \
+              --connect-timeout 20 --max-time 180 \
+              --user-agent "$ua" \
+              --header "Accept: */*" \
+              --header "Accept-Language: en-US,en;q=0.9" \
+              --output config.yaml.tmp \
+              --write-out "%{http_code}" \
+              "$SOURCE_URL")" || code="000"
+
+            if [[ "$code" =~ ^2[0-9][0-9]$ ]] && [ -s config.yaml.tmp ]; then
+              echo "Subscription download returned HTTP $code (response body not shown)."
+              mv config.yaml.tmp config.yaml
+              return 0
+            fi
+
+            echo "Subscription request failed with HTTP $code for the selected client header."
+            rm -f config.yaml.tmp
+            return 1
+          }
+
+          if ! fetch_config "mihomo/1.19.0"; then
+            echo "Retrying once with a standard desktop browser User-Agent..."
+            if ! fetch_config "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"; then
+              echo "::error::The subscription server rejected requests from this GitHub-hosted runner, or requires additional browser/session verification. Browser access from your own device does not prove GitHub runner access."
+              exit 1
+            fi
+          fi
 
           test -s config.yaml
           python -m pip install --disable-pip-version-check pyyaml
