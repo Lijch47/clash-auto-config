@@ -24,7 +24,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download and validate original config
+      - name: Download original subscription
         env:
           SOURCE_URL: ${{ secrets.ORIGINAL_SUBSCRIPTION_URL }}
         run: |
@@ -34,9 +34,6 @@ jobs:
             exit 1
           fi
 
-          # Some subscription panels distinguish client requests by HTTP headers.
-          # Try a Mihomo-compatible UA first, then a normal browser UA.
-          # Never print the source URL because it contains an access token.
           fetch_config() {
             local ua="$1"
             local code
@@ -44,60 +41,79 @@ jobs:
               --retry 2 --retry-delay 4 \
               --connect-timeout 20 --max-time 180 \
               --user-agent "$ua" \
-              --header "Accept: */*" \
-              --header "Accept-Language: en-US,en;q=0.9" \
-              --output config.yaml.tmp \
+              --header "Accept: application/yaml, text/yaml, text/plain, */*" \
+              --header "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8" \
+              --output config.download \
               --write-out "%{http_code}" \
               "$SOURCE_URL")" || code="000"
 
-            if [[ "$code" =~ ^2[0-9][0-9]$ ]] && [ -s config.yaml.tmp ]; then
-              echo "Subscription download returned HTTP $code (response body not shown)."
-              mv config.yaml.tmp config.yaml
+            if [[ "$code" =~ ^2[0-9][0-9]$ ]] && [ -s config.download ]; then
+              echo "Subscription downloaded (HTTP $code); response body is hidden."
               return 0
             fi
-
-            echo "Subscription request failed with HTTP $code for the selected client header."
-            rm -f config.yaml.tmp
+            echo "Subscription request failed (HTTP $code)."
+            rm -f config.download
             return 1
           }
 
           if ! fetch_config "mihomo/1.19.0"; then
-            echo "Retrying once with a standard desktop browser User-Agent..."
-            if ! fetch_config "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"; then
-              echo "::error::The subscription server rejected requests from this GitHub-hosted runner, or requires additional browser/session verification. Browser access from your own device does not prove GitHub runner access."
-              exit 1
-            fi
+            fetch_config "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
           fi
+          test -s config.download
 
-          test -s config.yaml
+      - name: Convert to the uploaded full Clash YAML format
+        run: |
+          set -euo pipefail
           python -m pip install --disable-pip-version-check pyyaml
-
           python - <<'PY'
-          import yaml
           from pathlib import Path
+          import yaml
 
-          raw = Path("config.yaml").read_text(encoding="utf-8")
+          source = Path("config.download")
+          target = Path("config.yaml")
+          raw = source.read_text(encoding="utf-8-sig")
           data = yaml.safe_load(raw)
 
           if not isinstance(data, dict):
-              raise SystemExit("Downloaded content is not a YAML mapping.")
-          for key in ("proxies", "proxy-groups", "rules"):
-              if key not in data:
-                  raise SystemExit(f"Missing expected top-level key: {key}")
+              raise SystemExit("Source is not a full Clash/Mihomo YAML mapping.")
+
+          required = ("dns", "proxies", "proxy-groups", "rules", "rule-providers")
+          missing = [key for key in required if key not in data]
+          if missing:
+              raise SystemExit("Source is not the requested full-config format; missing: " + ", ".join(missing))
 
           if not isinstance(data["proxies"], list) or not data["proxies"]:
-              raise SystemExit("No proxies found; refusing to replace the current config.")
-          if not isinstance(data["proxy-groups"], list):
-              raise SystemExit("'proxy-groups' is not a list.")
+              raise SystemExit("No proxy nodes found; refusing to publish.")
+          if not isinstance(data["proxy-groups"], list) or not data["proxy-groups"]:
+              raise SystemExit("No proxy groups found; refusing to publish.")
           if not isinstance(data["rules"], list):
-              raise SystemExit("'rules' is not a list.")
+              raise SystemExit("'rules' must be a YAML list.")
+          if not isinstance(data["rule-providers"], dict):
+              raise SystemExit("'rule-providers' must be a YAML mapping.")
 
+          # Stable, readable UTF-8 block YAML: same full-config layout as the supplied config.yaml.
+          formatted = yaml.safe_dump(
+              data,
+              allow_unicode=True,
+              default_flow_style=False,
+              sort_keys=False,
+              width=4096,
+          )
+          # Re-parse the exact output before publishing it.
+          checked = yaml.safe_load(formatted)
+          if not isinstance(checked, dict) or len(checked.get("proxies", [])) != len(data["proxies"]):
+              raise SystemExit("Formatted YAML failed the post-format validation.")
+
+          target.write_text(formatted, encoding="utf-8", newline="\n")
           print(
-              f"Validated config: {len(data['proxies'])} proxies, "
+              "Published-format validation passed: "
+              f"{len(data['proxies'])} proxies, "
               f"{len(data['proxy-groups'])} proxy groups, "
-              f"{len(data['rules'])} rules."
+              f"{len(data['rules'])} rules, "
+              f"{len(data['rule-providers'])} rule providers."
           )
           PY
+          rm -f config.download
 
       - name: Commit updated config if changed
         run: |
@@ -108,6 +124,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No config changes; nothing to commit."
           else
-            git commit -m "chore: update Clash config"
+            git commit -m "chore: normalize Clash config format"
             git push
           fi
